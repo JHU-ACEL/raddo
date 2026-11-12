@@ -1,0 +1,9 @@
+__pycache__/
+__marimo__/
+c_generated_code/
+wandb/
+figures/
+*.json
+*.png
+.env
+.marimo.toml

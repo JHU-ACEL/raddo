@@ -37,7 +37,7 @@ services:
    tty: true
    network_mode: host
    ipc: host
-   privileged: True
+   #privileged: true
    deploy:
      resources:
        reservations:
@@ -47,4 +47,29 @@ services:
               capabilities: [gpu]
    volumes:
     - .:/workspace/
+    # Logins and settings for the AI tools. Fixed-name volumes, shared by every
+    # repo that uses them, so you sign in once per machine.
+    - claude-config:/home/docker/.claude
+    - codex-config:/home/docker/.codex
+    - antigravity-gemini:/home/docker/.gemini
+    - antigravity-config:/home/docker/.config/antigravity
+    # Shared config files. Defaults come from docker/dev-config in this repo;
+    # set CONFIG_DIR on your machine to use your own folder instead.
+    - ${CONFIG_DIR:-./docker/config}/.marimo.toml:/home/docker/.marimo.toml
+    - ${CONFIG_DIR:-./docker/config}/CLAUDE.md:/home/docker/.claude/CLAUDE.md:ro
+    - ${CONFIG_DIR:-./docker/config}/CLAUDE.md:/home/docker/.codex/AGENTS.md:ro
+    - ${CONFIG_DIR:-./docker/config}/jhu:/jhu:ro # mount JHU gateway codex run file
+   env_file:
+    - path: ${CONFIG_DIR:-./docker/config}/secrets.env
+      required: false
    command: marimo edit --headless --host 0.0.0.0 --port=${MARIMO_PORT:-8888}
+
+volumes:
+  claude-config:
+    name: claude-config
+  codex-config:
+    name: codex-config
+  antigravity-gemini:
+    name: antigravity-gemini
+  antigravity-config:
+    name: antigravity-config

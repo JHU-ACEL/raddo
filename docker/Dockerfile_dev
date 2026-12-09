@@ -8,7 +8,7 @@ WORKDIR /workspace
 ARG PYTHON_VERSION=3.12
 ARG CUDA_VERSION=12
 
-# 2. Install system dependencies & PPA
+# 2. Install system dependencies, deadsnakes PPA & NodeSource repo (Node.js for Claude Code and Codex)
 RUN apt-get update && apt-get install -y \
     software-properties-common \
     curl \
@@ -17,10 +17,12 @@ RUN apt-get update && apt-get install -y \
     git \
     gosu \
     && add-apt-repository ppa:deadsnakes/ppa -y \
+    && curl -fsSL https://deb.nodesource.com/setup_24.x | bash - \
     && apt-get update
 
-# Install Python version and build tools
+# Install Python version, Node.js and build tools
 RUN apt-get install -y \
+    nodejs \
     python${PYTHON_VERSION} \
     python${PYTHON_VERSION}-dev \
     python${PYTHON_VERSION}-venv \
@@ -37,20 +39,36 @@ RUN update-alternatives --install /usr/bin/python3 python3 /usr/bin/python${PYTH
 # Install and upgrade pip for python version
 RUN curl -sS https://bootstrap.pypa.io/get-pip.py | python${PYTHON_VERSION}
 
-RUN python -m pip install -U pip && python -m pip install -U numpy pandas seaborn ipython matplotlib scipy marimo jax equinox optax wandb planetMagFields
-
-RUN python -m pip install --upgrade "jax[cuda${CUDA_VERSION}]"
-
-
-# Install moreau
-RUN python3.12 -m pip install moreau[cuda${CUDA_VERSION}] 
+RUN python -m pip install -U pip && python -m pip install -U \
+   numpy pandas seaborn ipython matplotlib \
+   scipy marimo equinox optax wandb \
+   planetMagFields "jax[cuda${CUDA_VERSION}]" \
+   "moreau[cuda${CUDA_VERSION}]" pydantic-ai 
 
 # Silence the missing group name warning for GID 992
 #RUN getent group 992 || groupadd -g 992 host_group_992
 
+# AI coding agents
+RUN npm install -g @anthropic-ai/claude-code @openai/codex
+
 # Create a docker user with a default UID/GID (will be changed at runtime)
 RUN groupadd -g 1000 docker && \
     useradd -u 1000 -g docker -m -s /bin/bash docker
+
+# Antigravity CLI installs into ~/.local/bin, so install it as the docker user
+USER docker
+RUN curl -fsSL https://antigravity.google/cli/install.sh | bash
+USER root
+
+# Config folders for the AI tools. compose.yaml mounts named volumes here;
+# creating them owned by docker means a brand-new volume starts out writable.
+RUN mkdir -p /home/docker/.claude /home/docker/.codex \
+        /home/docker/.gemini /home/docker/.config/antigravity \
+    && chown -R docker:docker /home/docker
+
+ENV PATH="/home/docker/.local/bin:${PATH}" \
+    CLAUDE_CONFIG_DIR=/home/docker/.claude \
+    CODEX_HOME=/home/docker/.codex
 
 COPY docker/entrypoint_dev.sh /entrypoint_dev.sh
 RUN chmod +x /entrypoint_dev.sh

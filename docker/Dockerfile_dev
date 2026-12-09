@@ -45,9 +45,6 @@ RUN python -m pip install -U pip && python -m pip install -U \
    planetMagFields "jax[cuda${CUDA_VERSION}]" \
    "moreau[cuda${CUDA_VERSION}]" pydantic-ai 
 
-# Silence the missing group name warning for GID 992
-#RUN getent group 992 || groupadd -g 992 host_group_992
-
 # AI coding agents
 RUN npm install -g @anthropic-ai/claude-code @openai/codex
 

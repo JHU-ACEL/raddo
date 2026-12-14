@@ -61,6 +61,23 @@ def sample_initial_states(
         #TODO: Potentially set trajectory up as pytrees (traj.pos instead of traj[:,0:3])
     return jnp.concatenate(states, axis=-1)
 
+
+# Shift trajectory by k steps (useful for when not replanning every step)
+def shift_traj(
+  nom_traj: jax.Array,
+  nom_cntrl: jax.Array,
+  k: int = 1,
+) -> tuple[jax.Array, jax.Array]:
+  """
+    Shift receding-horizon state and cntrl trajectories by k steps
+  """
+  def shift(a: jax.Array) -> jax.Array:
+      kk = min(k, a.shape[0])          # can't shift past the end of the plan
+      return jnp.concatenate([a[kk:], jnp.repeat(a[-1:], kk, axis=0)], axis=0)
+                                             
+  return shift(nom_traj), shift(nom_cntrl)
+
+# Core class for all of RADDO
 class TrajectoryGenerator(eqx.Module):
   dynamics: Dynamics
   dt: float
@@ -105,6 +122,8 @@ class TrajectoryGenerator(eqx.Module):
         replan_freq: int=10,
         low_level_controller: Controller | None=None,
         control_sequence: jax.Array | None=None,
+        init_nom_traj: jax.Array | None=None, # (N+1, n) or (n,)
+        init_nom_cntrl: jax.Array | None=None,
         learning_applicator: LearningApplicator | None = None,
     ) -> tuple[jax.Array, jax.Array]:
     """
@@ -123,6 +142,8 @@ class TrajectoryGenerator(eqx.Module):
           replan_freq: how often high-level controller is called to replan
           low_level_controller: Controller - low-level tracking controller (e.g. LQR, PID)
           control_sequence: fixed control sequence to propagate
+          init_nom_traj: initial state trajectory for warm-starting or target for low-level controller
+          init_nom_cntrl: initial controls traj for warm-starting 
           learning_applicator: defines how we are using learning - could be fixed NN model, or with adaptation 
 
         Returns:
@@ -155,12 +176,32 @@ class TrajectoryGenerator(eqx.Module):
         if target_state.ndim < 2:
             target_state = jnp.tile(target_state, (num_steps + 1, 1))
 
+
+    horizon = high_level_controller.horizon if high_level_controller is not None else num_steps
+    nx, nu = self.dynamics.num_states, self.dynamics.num_controls
+    
+    # Define initial state trajectory
+    if init_nom_traj is None:
+        # High-level: hold initial state for linearization. Low-level only: track the target
+        init_nom_traj = jnp.tile(initial_state, (horizon + 1, 1)) if high_level_controller is not None else target_state
+    init_nom_traj = jnp.broadcast_to(init_nom_traj, (horizon + 1, nx))
+
+    # Define initial control trajectory
+    if init_nom_cntrl is None:
+        if high_level_controller is not None:
+            key, init_cntrl_key = jrandom.split(key)
+            init_nom_cntrl = 0.001 * jrandom.normal(init_cntrl_key, shape=(horizon, nu))
+        else:
+            init_nom_cntrl = jnp.zeros((horizon, nu))
+    init_nom_cntrl = jnp.broadcast_to(init_nom_cntrl, (horizon, nu))
+
+
     # High-level or low-level control (with or without low-level tracking) (with or without online adaptation)
     return self._generate_trajectory_core(
         initial_state, target_state, key, noise_std, num_steps,
         ext_dyn_params, ext_dyn_params_est,
         high_level_controller, low_level_controller,
-        replan_freq, learning_applicator
+        replan_freq, init_nom_traj, init_nom_cntrl, learning_applicator
     )
 
   def generate_trajectory_batch(self, initial_states: jax.Array, key: jax.Array, batch_size: int,
@@ -168,11 +209,13 @@ class TrajectoryGenerator(eqx.Module):
                                external_dynamics_params: jax.Array | None=None,
                                external_dynamics_params_est: jax.Array | None=None,
                                high_level_controller: Controller | None=None, replan_freq: int=10,
-                               low_level_controller: Controller | None=None, control_sequence: jax.Array | None=None,
+                               low_level_controller: Controller | None=None, control_sequence: jax.Array | None=None, 
+                               init_nom_traj: jax.Array | None=None, init_nom_cntrl: jax.Array | None=None,
                                learning_applicator: LearningApplicator | None=None, chunk_size: int=0) -> tuple[jax.Array, jax.Array]:
 
     keys = jrandom.split(key, batch_size)
     actual_chunk_size = chunk_size or batch_size
+    horizon = high_level_controller.horizon if high_level_controller is not None else num_steps
 
     def prepare_input(x: jax.Array | None, dummy_shape: tuple[int, ...]) -> jax.Array | None:
         if x is None:
@@ -186,21 +229,23 @@ class TrajectoryGenerator(eqx.Module):
     b_extern = prepare_input(external_dynamics_params, (num_steps, 1))
     b_extern_est = prepare_input(external_dynamics_params_est, (num_steps, 1))
     b_ctrl_seq = prepare_input(control_sequence, (num_steps, self.dynamics.num_controls))
+    b_nom_traj = prepare_input(init_nom_traj, (horizon + 1, self.dynamics.num_states))
+    b_nom_cntrl = prepare_input(init_nom_cntrl, (horizon, self.dynamics.num_controls))
 
     def map_fn(
-        args: tuple[jax.Array, jax.Array | None, jax.Array, jax.Array | None, jax.Array | None, jax.Array | None],
+        args: tuple[jax.Array, jax.Array | None, jax.Array, jax.Array | None, jax.Array | None, jax.Array | None, jax.Array | None, jax.Array | None],
     ) -> tuple[jax.Array, jax.Array]:
-        init, target, k, extern, extern_est, c_seq = args
+        init, target, k, extern, extern_est, c_seq, nom_traj, nom_cntrl = args
         return self.generate_trajectory(
             init, k, target_state=target, noise_std=noise_std,
             num_steps=num_steps, external_dynamics_params=extern,
             external_dynamics_params_est=extern_est,
             high_level_controller=high_level_controller,
             replan_freq=replan_freq, low_level_controller=low_level_controller,
-            control_sequence=c_seq, learning_applicator=learning_applicator,
+            control_sequence=c_seq, init_nom_traj=nom_traj, init_nom_cntrl=nom_cntrl, learning_applicator=learning_applicator,
         )
 
-    batched_args = (b_init, b_target, keys, b_extern, b_extern_est, b_ctrl_seq)
+    batched_args = (b_init, b_target, keys, b_extern, b_extern_est, b_ctrl_seq, b_nom_traj, b_nom_cntrl)
 
     if chunk_size and chunk_size < batch_size:
         return jax.lax.map(map_fn, batched_args, batch_size=chunk_size)
@@ -256,6 +301,8 @@ class TrajectoryGenerator(eqx.Module):
       high_level_controller: Controller,   # None -> no replanning
       low_level_controller: Controller,    # None -> use nominal_cntrl[0] directly from high-level cntrl output
       replan_freq: int,
+      init_nom_traj: jax.Array,
+      init_nom_cntrl: jax.Array,
       learning_applicator: LearningApplicator,
   ) -> tuple[jax.Array, jax.Array]:
       use_high_level = high_level_controller is not None
@@ -270,17 +317,6 @@ class TrajectoryGenerator(eqx.Module):
   
       params_dim = external_dynamics_params.shape[1]
       est_params_dim = external_dynamics_params_est.shape[1]
-      key, init_cntrl_key = jrandom.split(key)
-  
-      if use_high_level:
-          init_nom_traj = jnp.tile(initial_state, (horizon + 1, 1))
-          init_nom_cntrl = 0.001 * jrandom.normal(
-              init_cntrl_key, shape=(horizon, self.dynamics.num_controls)
-          )
-      else:
-          # Low-level only: the nominal trajectory is the target
-          init_nom_traj = target_state  # (num_steps+1, nx)
-          init_nom_cntrl = jnp.zeros((num_steps, self.dynamics.num_controls))
 
       # Controller param used in low-level control (set to 0 if low-level control is not being used)
       cntrl_param_low = (
@@ -322,8 +358,7 @@ class TrajectoryGenerator(eqx.Module):
           # warm-start should start from current time-step (which is shifted by 1 from when they were calculated)
           # should not shift the initial guess (at i = 0)
           # if not using high_level_controller, low-level just needs shifted trajectory
-          shifted_traj = jnp.concatenate((nominal_traj[1:], nominal_traj[-1:]), axis=0)
-          shifted_cntrl = jnp.concatenate((nominal_cntrl[1:], nominal_cntrl[-1:]), axis=0)
+          shifted_traj, shifted_cntrl = shift_traj(nominal_traj, nominal_cntrl, 1)
           nominal_traj = jnp.where(i>0, shifted_traj, nominal_traj)
           nominal_cntrl = jnp.where(i>0, shifted_cntrl, nominal_cntrl)
   

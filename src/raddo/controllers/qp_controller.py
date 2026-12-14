@@ -254,7 +254,15 @@ class QPController(Controller):
     # Combine everything into a single flat vector matching the sparsity structure
     A_data = jnp.concatenate([dyn_data, init_data, sb_data, ib_data])
     return A_data
-   
+
+  def _nominal_in_error_layout(self, xbar: jax.Array) -> jax.Array:
+      """Nominal state arranged like the error vector. Attitude slots are 0, so attitude limits
+      act directly on the MRP error relative to the nominal."""
+      if self.nx == self.dynamics.num_states:      # no quaternion: error is x - xbar
+        return xbar
+      qs = self.dynamics.params["quat_start"]
+      return jnp.concatenate([xbar[:qs], jnp.zeros(3), xbar[qs + 4:]])
+
   def form_ocp_moreau(
       self,
       x0: jax.Array,
@@ -275,18 +283,16 @@ class QPController(Controller):
         x0,            # initial condition
     ])
 
-    x_min = self.state_limits[:,0]
-    x_max = self.state_limits[:,1]
+    xbar = jax.vmap(self._nominal_in_error_layout)(nom_traj)
+    dx_min = self.state_limits[:,0] - xbar
+    dx_max = self.state_limits[:,1] - xbar
+    x_bounds = jnp.stack([-dx_min, dx_max], axis=1).ravel() # -x <= -x_min, x <= x_max
+    
     u_min = self.control_limits[:,0] - nom_cntrl
     u_max = self.control_limits[:,1] - nom_cntrl
+    u_bounds = jnp.stack([-u_min, u_max], axis=1).ravel()
 
-    u_bounds = jnp.stack([-u_min, u_max], axis=1).flatten()
-
-    b_ineq = jnp.concatenate([
-        jnp.tile(-x_min, self.horizon + 1),  # -x <= -x_min
-        jnp.tile(x_max, self.horizon + 1),   # x <= x_max
-        u_bounds,
-    ])
+    b_ineq = jnp.concatenate([x_bounds, u_bounds])
 
     b = jnp.concatenate([b_eq, b_ineq])
 

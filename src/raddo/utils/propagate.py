@@ -318,6 +318,14 @@ class TrajectoryGenerator(eqx.Module):
           else:
               # if estimated (e.g. noisy) params aren't given, these are the true params (set in _prepare_external_params)
               controller_dyn_params = dyn_params_est_slice
+
+          # warm-start should start from current time-step (which is shifted by 1 from when they were calculated)
+          # should not shift the initial guess (at i = 0)
+          # if not using high_level_controller, low-level just needs shifted trajectory
+          shifted_traj = jnp.concatenate((nominal_traj[1:], nominal_traj[-1:]), axis=0)
+          shifted_cntrl = jnp.concatenate((nominal_cntrl[1:], nominal_cntrl[-1:]), axis=0)
+          nominal_traj = jnp.where(i>0, shifted_traj, nominal_traj)
+          nominal_cntrl = jnp.where(i>0, shifted_cntrl, nominal_cntrl)
   
           # High-level controller
           if use_high_level:
@@ -326,10 +334,7 @@ class TrajectoryGenerator(eqx.Module):
   
               def no_update(operand: tuple[Any, ...]) -> tuple[jax.Array, jax.Array]:
                   *_, nominal_traj, nominal_cntrl = operand
-                  # Shift nominal trajectory and nominal cntrl
-                  nominal_traj = jnp.concatenate((nominal_traj[1:], nominal_traj[-1:]), axis=0)
-                  nominal_cntrl = jnp.concatenate((nominal_cntrl[1:], nominal_cntrl[-1:]), axis=0)
-                  return nominal_traj, nominal_cntrl
+                  return nominal_traj, nominal_cntrl # already shifted above
   
               nominal_traj, nominal_cntrl = jax.lax.cond(
                   i % replan_freq == 0,
@@ -337,10 +342,6 @@ class TrajectoryGenerator(eqx.Module):
                   no_update,
                   operand=(state, target_state, cntrl_key, controller_dyn_params, nominal_traj, nominal_cntrl)
               )
-          else:
-              # Low-level only: shift the fixed reference each step
-              nominal_traj = jnp.concatenate((nominal_traj[1:], nominal_traj[-1:]), axis=0)
-              nominal_cntrl = jnp.concatenate((nominal_cntrl[1:], nominal_cntrl[-1:]), axis=0)
   
           # Apply tracking controller, or just directly return cntrl from high-level control
           if use_low_level:

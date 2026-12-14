@@ -14,12 +14,20 @@ if TYPE_CHECKING:
 
 
 class TVLQRController(Controller):
+  """
+  Time-varying LQR for tracking a nominal plan.
+
+  update_param computes the gain sequence along a plan (called once per plan); __call__ applies the gain
+  for the current step and returns the sequence advanced by one step, so cntrl_param[0] always matches
+  nominal_traj[0].
+  """
   propagator: TrajectoryGenerator
   dynamics: Dynamics
-  cntrl_param_init: jax.Array
-  
+  cntrl_param_init: jax.Array   # placeholder; the gains are built by update_param
+
   # Parameters
   Q: jax.Array
+  Qf: jax.Array
   R: jax.Array
   control_limits: jax.Array
 
@@ -37,7 +45,7 @@ class TVLQRController(Controller):
     self.propagator = propagator
     self.dynamics = self.propagator.dynamics
     self.Q = Q
-    self.cntrl_param_init = Qf
+    self.Qf = Qf
     self.R = R
     self.control_limits = control_limits
 
@@ -50,7 +58,38 @@ class TVLQRController(Controller):
 
     object.__setattr__(self, "nx", nx)
     object.__setattr__(self, "nu", nu)
+    self.cntrl_param_init = jnp.zeros((1, nu, nx))
 
+  @eqx.filter_jit
+  def update_param(
+      self,
+      nominal_traj: jax.Array,
+      nominal_cntrl: jax.Array,
+      external_dynamics_params: jax.Array,
+      cntrl_param: jax.Array,
+  ) -> jax.Array:
+    """
+    Gains along the nominal plan from the backward Riccati recursion.
+
+    Returns:
+        K: (H, nu, nx), K[k] is the gain for step k of the plan
+    """
+    dt = self.propagator.dt
+    A, B = self.dynamics.linearize_and_discretize(nominal_traj, nominal_cntrl, external_dynamics_params, dt)
+    R = self.R + 1e-8 * jnp.eye(self.nu) # to avoid singular matrix
+
+    def backward_pass(
+        S_next: jax.Array,
+        inputs: tuple[jax.Array, jax.Array],
+    ) -> tuple[jax.Array, jax.Array]:
+      A_k, B_k = inputs
+      K_k = jnp.linalg.solve(R + B_k.T @ S_next @ B_k, B_k.T @ S_next @ A_k)
+      S_k = self.Q + A_k.T @ S_next @ A_k - A_k.T @ S_next @ B_k @ K_k
+      return S_k, K_k
+
+    # Run from the end of the plan backwards, then flip so K[0] is the first step
+    _, K_backwards = jax.lax.scan(backward_pass, init=self.Qf, xs=(A[::-1], B[::-1]))
+    return K_backwards[::-1]
 
   @eqx.filter_jit
   def __call__(
@@ -64,45 +103,16 @@ class TVLQRController(Controller):
       cntrl_param: jax.Array,
   ) -> tuple[jax.Array, jax.Array]:
     """
-    Feedback controller for tracking a nominal trajectory
+    Tracks the nominal plan with the precomputed gain for the current step.
 
     Returns:
-        nominal state trajectory: (N+1, nx)
-        nominal control trajectory: (N, nu)
+        u: control for the current step (nu,)
+        K: gain sequence advanced one step (H, nu, nx)
     """
-    dt = self.propagator.dt
-    A, B = self.dynamics.linearize_and_discretize(nominal_traj, nominal_cntrl, external_dynamics_params, dt)
-    Q = self.Q
-    eps = 1e-8*jnp.eye(self.nu) # to avoid singular matrix
-    R = self.R + eps
-    S_init = self.cntrl_param_init # (Qf)
-
-    dx0 = self.dynamics.get_error_coords(x0, nominal_traj[0])
-
-    # Flip so we are starting from end of traj
-    scan_inputs = (A[::-1], B[::-1])
-
-    def backward_pass(
-        S_next: jax.Array,
-        inputs: tuple[jax.Array, jax.Array],
-    ) -> tuple[jax.Array, tuple[jax.Array, jax.Array]]:
-      A_k, B_k = inputs
-
-      # Ricatti equation 
-      K_k = jnp.linalg.solve(R + B_k.T @ S_next @ B_k, B_k.T @ S_next @ A_k)
-      #S_k = Q + K_k.T @ R @ K_k + (A_k - B_k@K_k).T @ S_next @ (A_k - B_k@K_k)
-      S_k = Q + A_k.T @ S_next @ A_k - A_k.T @ S_next @ B_k @ K_k
-
-      return S_k, (S_k, K_k)
-
-    _, (S_backwards, K_backwards) = jax.lax.scan(backward_pass, init=S_init, xs=scan_inputs)
-
-    # Get control input for current timestep
-    K0 = K_backwards[-1]
-    u = nominal_cntrl[0] - K0 @ dx0
-    
-    # Clip controls
+    K = cntrl_param
+    dx = self.dynamics.get_error_coords(x0, nominal_traj[0])
+    u = nominal_cntrl[0] - K[0] @ dx
     u = jnp.clip(u, self.control_limits[:, 0], self.control_limits[:, 1])
 
-    # return nominal_cntrl[0], cntrl_param
-    return u, S_backwards[-1]
+    K_next = jnp.concatenate([K[1:], K[-1:]], axis=0)
+    return u, K_next

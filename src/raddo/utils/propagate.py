@@ -334,9 +334,12 @@ class TrajectoryGenerator(eqx.Module):
       params_dim = external_dynamics_params.shape[1]
       est_params_dim = external_dynamics_params_est.shape[1]
 
-      # Controller param used in low-level control (set to 0 if low-level control is not being used)
+      # Low-level controller parameter (e.g. TVLQR gains), initialized along the initial nominal plan
+      # (set to 0 if low-level control is not being used)
       cntrl_param_low = (
-          low_level_controller.cntrl_param_init if use_low_level
+          low_level_controller.update_param(
+              init_nom_traj, init_nom_cntrl, external_dynamics_params[:horizon], low_level_controller.cntrl_param_init)
+          if use_low_level
           else jnp.zeros(1)
       )
       learning_carry = learning_applicator.init_state() if use_learning else None
@@ -390,12 +393,22 @@ class TrajectoryGenerator(eqx.Module):
                   *_, nominal_traj, nominal_cntrl = operand
                   return nominal_traj, nominal_cntrl # already shifted above
   
+              replan = i % replan_freq == 0
               nominal_traj, nominal_cntrl = jax.lax.cond(
-                  i % replan_freq == 0,
+                  replan,
                   controller_wrapper,
                   no_update,
                   operand=(state_meas, target_state, cntrl_key, controller_dyn_params, nominal_traj, nominal_cntrl)
               )
+
+              # New plan: recompute the low-level controller parameter along it
+              if use_low_level:
+                  cntrl_param_low = jax.lax.cond(
+                      replan,
+                      lambda op: low_level_controller.update_param(*op),
+                      lambda op: op[-1],
+                      (nominal_traj, nominal_cntrl, controller_dyn_params, cntrl_param_low),
+                  )
   
           # Apply tracking controller, or just directly return cntrl from high-level control
           if use_low_level:

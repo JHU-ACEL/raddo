@@ -331,6 +331,13 @@ class TrajectoryGenerator(eqx.Module):
           # No replanning
           horizon = num_steps
   
+      if not use_high_level:
+          # Low-level only: pad (repeating the last row) so the horizon-long slice starting at step i stays in range;
+          # otherwise dynamic_slice clamps the start index and every step gets the first row
+          pad = lambda p: jnp.concatenate([p, jnp.repeat(p[-1:], horizon, axis=0)], axis=0)
+          external_dynamics_params = pad(external_dynamics_params)
+          external_dynamics_params_est = pad(external_dynamics_params_est)
+
       params_dim = external_dynamics_params.shape[1]
       est_params_dim = external_dynamics_params_est.shape[1]
 

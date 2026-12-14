@@ -115,6 +115,15 @@ class MagnetorquerDynamics(QuatMRP, Dynamics):
         state_dot = jnp.concatenate((q_dot, w_dot))
         return state_dot
 
+    def torque_to_dipole(self, state: jax.Array, external_param: jax.Array, tau: jax.Array) -> jax.Array:
+      """
+      Dipole [A m^2] whose torque m x b equals the part of tau [Nm] perpendicular to the magnetic field
+      (the most a magnetorquer can produce). external_param is the field in PCI coordinates [nT].
+      """
+      q = state[0:4]
+      b_body = get_rotation(q_conj(q)) @ external_param # using q_conj goes from pci to body
+      return 1e9 * jnp.cross(b_body, tau) / (b_body @ b_body + 1e-12) # 1e9 converts nT to T
+
     def quaternion_projection(self, state: jax.Array) -> jax.Array:
       quat_start = self.params["quat_start"]
       q = state[quat_start:quat_start+4]

@@ -29,6 +29,9 @@ class MPPIController(Controller):
   num_iter: int
   horizon: int
   kappa: float
+  rollout_noise_std: jax.Array
+  sample_std: jax.Array
+  warm_start: bool
 
   # Useful for working with dynamics
   quat_start: int
@@ -46,6 +49,9 @@ class MPPIController(Controller):
       num_iter: int,
       horizon: int,
       kappa: float,
+      rollout_noise_std: jax.Array = 0.0,
+      sample_std: jax.Array = None, # defaults to being scaled my control limits
+      warm_start: bool = False
   ) -> None:
     object.__setattr__(self, "propagator", propagator)
     object.__setattr__(self, "dynamics", self.propagator.dynamics)
@@ -57,9 +63,14 @@ class MPPIController(Controller):
     object.__setattr__(self, "horizon", horizon)
     object.__setattr__(self, "kappa", kappa)
     object.__setattr__(self, "nu", self.dynamics.num_controls)
+    object.__setattr__(self, "warm_start", warm_start)
     object.__setattr__(self, "control_limits", control_limits)
 
-    self.nx = self.dynamics.num_states
+    object.__setattr__(self, "rollout_noise_std", jnp.asarray(rollout_noise_std))
+    if sample_std is None:   # default to 10% of the control range
+      sample_std = jnp.abs(control_limits[:, 1] - control_limits[:, 0]) / 10.0
+    object.__setattr__(self, "sample_std", jnp.asarray(sample_std))
+
     nx = self.dynamics.num_states
     quat_start = self.dynamics.params.get("quat_start")
 
@@ -85,14 +96,12 @@ class MPPIController(Controller):
         cost: Scalar total cost (float)
     """
     # Terminal cost
-    final_error = self.dynamics.get_error_coordinates(states[-1,:], target_state)
+    final_error = self.dynamics.get_error_coords(states[-1,:], target_state)
     J_terminal = 0.5 * final_error.T @ self.Qf @ final_error
 
-    # Stage cost (vectorized over time) 
-    diff_stage = states[:-1, :] - target_state
-    
+    # Stage cost
     def stage_step_cost(x_k: jax.Array, u_k: jax.Array) -> jax.Array:
-      error = self.dynamics.get_error_coordinates(x_k, target_state) 
+      error = self.dynamics.get_error_coords(x_k, target_state) 
       return (0.5 * error.T @ self.Q @ error + 0.5 * u_k.T @ self.R @ u_k)*self.propagator.dt
         
     J_stage = jax.vmap(stage_step_cost)(states[:-1], controls)
@@ -115,12 +124,11 @@ class MPPIController(Controller):
         nominal state trajectory: (T+1, nx)
         nominal control trajectory: (T, nu)
     """
-    # Get appropriate standard deviations for noise to be added
-    control_range = self.control_limits[:, 1] - self.control_limits[:, 0]
-    noise_std = jnp.abs(control_range) / 10.0
-
-    # Initialize nominal control sequence to zeros
-    u_nominal = jnp.zeros((self.horizon, self.dynamics.num_controls))
+    # Initialize nominal control sequence
+    if self.warm_start and nominal_cntrl is not None:
+      u_nominal = jnp.clip(nominal_cntrl, self.control_limits[:,0], self.control_limits[:, 1])
+    else:
+      u_nominal = jnp.zeros((self.horizon, self.nu))
     
     # Optimization Loop
     def scan_step(
@@ -133,7 +141,7 @@ class MPPIController(Controller):
         key, noise_key, traj_key = jrandom.split(key, 3)
         
         # Generate noise: (num_samples, T, nu)
-        noise = jrandom.normal(noise_key, shape=(self.num_samples, self.horizon, self.dynamics.num_controls)) * noise_std
+        noise = jrandom.normal(noise_key, shape=(self.num_samples, self.horizon, self.nu)) * self.sample_std
         
         # Create perturbed control sequences
         u_candidates = u_nom + noise # u_nom broadcasted across num_samples dimension
@@ -147,7 +155,7 @@ class MPPIController(Controller):
                                 target_states = x_goal,
                                 key = traj_key,
                                 batch_size = self.num_samples,
-                                noise_std = 0.0,
+                                noise_std = self.rollout_noise_std,
                                 num_steps = self.horizon,
                                 external_dynamics_params = external_dynamics_params,
                                 control_sequence = u_candidates)
@@ -168,7 +176,7 @@ class MPPIController(Controller):
         
         u_new = jnp.clip(u_update, self.control_limits[:, 0], self.control_limits[:, 1])
         
-        return (u_new, key), carry
+        return (u_new, key), None
 
     # Run optimization
     init_carry = (u_nominal, key)

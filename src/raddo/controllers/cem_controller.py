@@ -30,6 +30,8 @@ class CEMController(Controller):
   horizon: int
   elite_percent: float
   init_std: float
+  rollout_noise_std: jax.Array
+  warm_start: bool
 
   # Useful for working with dynamics
   quat_start: int
@@ -48,6 +50,8 @@ class CEMController(Controller):
       horizon: int,
       elite_percent: float=0.1,
       init_std: float=0.1,
+      rollout_noise_std: jax.Array = 0.0,
+      warm_start: bool = False
   ) -> None:
     object.__setattr__(self, "propagator", propagator)
     object.__setattr__(self, "dynamics", self.propagator.dynamics)
@@ -59,10 +63,11 @@ class CEMController(Controller):
     object.__setattr__(self, "horizon", horizon)
     object.__setattr__(self, "elite_percent", elite_percent)
     object.__setattr__(self, "init_std", init_std)
+    object.__setattr__(self, "rollout_noise_std", jnp.asarray(rollout_noise_std))
+    object.__setattr__(self, "warm_start", warm_start)
     object.__setattr__(self, "nu", self.dynamics.num_controls)
     object.__setattr__(self, "control_limits", control_limits)
 
-    self.nx = self.dynamics.num_states
     nx = self.dynamics.num_states
     quat_start = self.dynamics.params.get("quat_start")
 
@@ -87,14 +92,11 @@ class CEMController(Controller):
         cost: Scalar total cost (float)
     """
     # Terminal cost
-    final_error = self.dynamics.get_error_coordinates(states[-1,:], target_state)
+    final_error = self.dynamics.get_error_coords(states[-1,:], target_state)
     J_terminal = 0.5 * final_error.T @ self.Qf @ final_error
-
-    # Stage cost (vectorized over time) 
-    diff_stage = states[:-1, :] - target_state
     
     def stage_step_cost(x_k: jax.Array, u_k: jax.Array) -> jax.Array:
-      error = self.dynamics.get_error_coordinates(x_k, target_state) 
+      error = self.dynamics.get_error_coords(x_k, target_state) 
       return (0.5 * error.T @ self.Q @ error + 0.5 * u_k.T @ self.R @ u_k)*self.propagator.dt
         
     J_stage = jax.vmap(stage_step_cost)(states[:-1], controls)
@@ -121,8 +123,11 @@ class CEMController(Controller):
     nu = self.nu
 
     # Initialize mean and covariance (std dev)
-    mu = jnp.zeros((self.horizon, nu)) # init to 0
-    # mu = nominal_cntrl # warm-start
+    if self.warm_start and nominal_cntrl is not None:
+      mu = jnp.clip(nominal_cntrl, self.control_limits[:, 0], self.control_limits[:, 1]) # warm-start
+    else:
+      mu = jnp.zeros((self.horizon, nu)) # init to 0
+
     sigma = self.init_std * jnp.ones((self.horizon, nu)) # Initial wide exploration
     
     # Optimization Loop
@@ -152,8 +157,7 @@ class CEMController(Controller):
                               target_states = x_goal,
                               key = traj_key,
                               batch_size = self.num_samples,
-                              noise_std = .001, #jnp.array([0.001]*4 + [0.005]*3)
-        
+                              noise_std = self.rollout_noise_std,
                               num_steps = self.horizon,
                               external_dynamics_params = external_dynamics_params,
                               control_sequence = u_candidates)
@@ -175,8 +179,8 @@ class CEMController(Controller):
       # Get mean cost of elites
       cost = jnp.mean(costs[idx_elites])
   
-      #return (new_mu, new_sigma,  key), carry #  [[ 1 ]] For running in closed loop
-      return (new_mu, new_sigma,  key), cost#, states_batch, elite_traj) # [[ 2 ]] Store all samples for debugging
+      return (new_mu, new_sigma, key), None #  [[ 1 ]] For running in closed loop
+      #return (new_mu, new_sigma, key), cost#, states_batch, elite_traj) # [[ 2 ]] Store all samples for debugging
 
 
     # Run optimization

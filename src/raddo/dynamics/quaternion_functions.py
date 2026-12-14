@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
-
 import jax
 import jax.numpy as jnp
 
@@ -80,8 +78,7 @@ def mrp_to_q(phi: jax.Array, qbar: jax.Array) -> jax.Array:
 
 class QuatMRP:
     """
-    Mixin providing quaternion <-> MRP error-coordinate utilities and
-    attitude-aware linearization/discretization.
+    Mixin providing quaternion <-> MRP error-coordinate utilities
 
     Based on "Planning with Attitude" - Jackson, Tracy, Manchester
 
@@ -105,6 +102,9 @@ class QuatMRP:
         x_post = dx[qs + 3 :] + xbar[qs + 4 :]
         return jnp.concatenate((x_pre, q, x_post))
 
+    # This is only used in shape-checks now to detect the reduced (n-1) error-state dimension
+    # The attitude Jacobian now comes directly from jacfwd on get_error_coords and get_true_coords functions 
+    # defined within linear_and_discretize in base_dynamics.py
     def E(self, x: jax.Array) -> jax.Array:
         nx = x.shape[0]
         qs = self.params["quat_start"]
@@ -124,30 +124,3 @@ class QuatMRP:
         E_mat = E_mat.at[qs : qs + 4, qs : qs + 3].set(G)
         E_mat = E_mat.at[qs + 4 :, qs + 3 :].set(jnp.eye(nx - qs - 4))
         return E_mat
-
-    def linearize_and_discretize(
-        self,
-        nom_traj: jax.Array,
-        nom_cntrl: jax.Array,
-        ext_param: jax.Array,
-        dt: ArrayLike,
-    ) -> tuple[jax.Array, jax.Array]:
-        nx = self.params["num_states"] - 1
-        df_dx = jax.jacfwd(self.state_dot, argnums=0)
-        df_du = jax.jacfwd(self.state_dot, argnums=1)
-
-        def linearize_and_discretize_single(x, xp, u, ext_param):
-            A = df_dx(x, u, 0.0, ext_param)
-            B = df_du(x, u, 0.0, ext_param)
-
-            A = self.E(xp).T @ A @ self.E(x)
-            B = self.E(xp).T @ B
-
-            Ad = jnp.eye(nx) + A * dt
-            Bd = B * dt
-            return Ad, Bd
-
-        Ad, Bd = jax.vmap(linearize_and_discretize_single)(
-            nom_traj[:-1], nom_traj[1:], nom_cntrl, ext_param
-        )
-        return Ad, Bd

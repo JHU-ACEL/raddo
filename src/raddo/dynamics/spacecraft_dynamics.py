@@ -12,7 +12,7 @@ import jax
 import jax.numpy as jnp
 
 from .base_dynamics import Dynamics
-from .quaternion_functions import S, get_rotation, mrp_to_q, q_conj, q_left, q_to_mrp
+from .quaternion_functions import S, get_rotation, q_conj, q_left, QuatMRP
 
 if TYPE_CHECKING:
     from typing import Any
@@ -43,7 +43,7 @@ spacecraft_dynamics_parameters = {
 spacecraft_dynamics_parameters["inertia_inv"] = jnp.linalg.inv(spacecraft_dynamics_parameters["inertia"]) 
 
 ############## Dynamics w/ torque as direct input      
-class SpacecraftDynamicsTorque(Dynamics):
+class SpacecraftDynamicsTorque(QuatMRP, Dynamics):
     """Spacecraft dynamics class."""
     def __init__(
         self,

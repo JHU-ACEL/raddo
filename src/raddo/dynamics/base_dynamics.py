@@ -175,10 +175,23 @@ class Dynamics(eqx.Module):
     def get_true_coords(self, dx: jax.Array, xbar: jax.Array) -> jax.Array:
       return dx + xbar
 
-    # Attitude Jacobian, does nothing unless using MRP's in controller
+    # Attitude Jacobian, no longer used except for shape checks
+    # Recovered directly within linear_and_discretize using jacfwd of error coordinate functions
     def E(self, x: jax.Array) -> jax.Array:
       nx = self.params["num_states"]
       return jnp.eye(nx)
+
+    # Euler step for use in linearize_and_discretize
+    def discrete_step(
+          self,
+          x: jax.Array,
+          u: jax.Array,
+          ext_param: jax.Array,
+          dt: ArrayLike,
+      ) -> jax.Array:
+        """Euler step used for linearization. quaternion_projection is identity unless overridden."""
+        return self.quaternion_projection(x + dt * self.state_dot(x, u, 0.0, ext_param))
+
 
     def linearize_and_discretize(
         self,
@@ -187,27 +200,36 @@ class Dynamics(eqx.Module):
         ext_param: jax.Array,
         dt: ArrayLike,
     ) -> tuple[jax.Array, jax.Array]:
-      nx = self.params["num_states"]
+      """
+      Linearizes the discrete dynamics in error coordinates, dx_{k+1} ≈ Ad dx_k + Bd du_k,
+      by the chain rule through  get_true_coords -> discrete_step -> get_error_coords.
+      No attitude: J_in = J_out = I.  QuatMRP: J_in = 2G(x_k), J_out = 0.5*G(x_{k+1})^T (via autodiff) where G is attitude Jacobian.
+
+      Based on "Planning with Attitude" - Jackson, Tracy, Manchester
+      """
+      dfd_dx = jax.jacfwd(self.discrete_step, argnums=0)
+      dfd_du = jax.jacfwd(self.discrete_step, argnums=1)
+      dtrue_ddx = jax.jacfwd(self.get_true_coords, argnums=0)
+      derr_dx = jax.jacfwd(self.get_error_coords, argnums=0)
+      
       def linearize_and_discretize_single(
-          x: jax.Array,
-          xp: jax.Array,
-          u: jax.Array,
-          ext_param: jax.Array,
-      ) -> tuple[jax.Array, jax.Array]:
-        A = jax.jacfwd(self.state_dot,argnums=0)(x,u,0.0,ext_param) #df/dx
-        B = jax.jacfwd(self.state_dot,argnums=1)(x,u,0.0,ext_param) # df/du
-  
-        # xp is x_k+1, transformation in "Planning with Attitude"
-        A = self.E(xp).T @ A @ self.E(x)
-        B = self.E(xp).T @ B
-        
-        Ad = jnp.eye(nx) + A*dt 
-        Bd = B*dt
-  
+            x: jax.Array,
+            xp: jax.Array,
+            u: jax.Array,
+            ext_param: jax.Array,
+        ) -> tuple[jax.Array, jax.Array]:
+          n_err = self.get_error_coords(x, x).shape[0]   # static shape: n-1 with a quaternion, else n
+
+          J_in = dtrue_ddx(jnp.zeros(n_err), x)   # dx_k     -> x_k
+          J_out = derr_dx(xp, xp)                 # x_{k+1} -> dx_{k+1}
+
+          Ad = J_out @ dfd_dx(x, u, ext_param, dt) @ J_in
+          Bd = J_out @ dfd_du(x, u, ext_param, dt)
+          return Ad, Bd
+
+        Ad, Bd = jax.vmap(linearize_and_discretize_single)(nom_traj[:-1], nom_traj[1:], nom_cntrl, ext_param)
         return Ad, Bd
-        
-      Ad, Bd = jax.vmap(linearize_and_discretize_single)(nom_traj[:-1], nom_traj[1:], nom_cntrl, ext_param)
-  
-      return Ad, Bd
+
+
 
       

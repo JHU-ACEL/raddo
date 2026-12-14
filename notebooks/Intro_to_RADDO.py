@@ -103,11 +103,11 @@ def _():
 @app.cell
 def _():
     from raddo.dynamics import DoubleIntegratorDynamics
-    from raddo.utils import TrajectoryGenerator
+    from raddo.utils import NoiseModel, TrajectoryGenerator
     dt = 0.1
     dynamics = DoubleIntegratorDynamics()
     system = TrajectoryGenerator(dynamics=dynamics, dt=dt)
-    return dynamics, system
+    return NoiseModel, dynamics, system
 
 
 @app.cell(hide_code=True)
@@ -146,12 +146,18 @@ def _(N, key, system, x0):
 def _():
     mo.md(r"""
     Generate batch of trajectories with noise. This function works with different initial states, different control sequences, etc (as long as the batch dimension of all of them matches)
+
+    Noise is defined with a `NoiseModel`, which has four sources (each a scalar or per-component standard deviation):
+     - `control_std`: actuator noise added to the controls
+     - `disturbance_std`: disturbance passed to the dynamics (for the double integrator, a force on each axis)
+     - `process_std`: noise added to the state each step (per $\sqrt{s}$)
+     - `measurement_std`: noise on the state the controller sees (the dynamics still use the true state)
     """)
 
 
 @app.cell
-def _(key, system, x0):
-    _trajs, _cntrls = system.generate_trajectory_batch(initial_states=x0, key=key,noise_std=1, batch_size=100)
+def _(NoiseModel, key, system, x0):
+    _trajs, _cntrls = system.generate_trajectory_batch(initial_states=x0, key=key, noise=NoiseModel(disturbance_std=1), batch_size=100)
     system.plot_traj(_trajs)
 
 
@@ -163,7 +169,7 @@ def _():
 
 
 @app.cell
-def _(N, dynamics, key, system):
+def _(N, NoiseModel, dynamics, key, system):
     from raddo.controllers import QPController
 
     # Weight matrices
@@ -188,7 +194,7 @@ def _(N, dynamics, key, system):
     x_goal = jnp.zeros(4)
 
     # Generate trajectories
-    _trajs, _cntrls = system.generate_trajectory_batch(initial_states=x0_batch, key=traj_key, target_states=x_goal, noise_std=1e-2, high_level_controller=qp_controller, num_steps=N, batch_size=batch_size)
+    _trajs, _cntrls = system.generate_trajectory_batch(initial_states=x0_batch, key=traj_key, target_states=x_goal, noise=NoiseModel(disturbance_std=1e-2), high_level_controller=qp_controller, num_steps=N, batch_size=batch_size)
     system.plot_traj(_trajs)
 
 

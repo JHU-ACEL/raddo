@@ -9,6 +9,8 @@ import moreau
 from jax.experimental import sparse as jsparse
 from moreau.jax import Solver
 
+from raddo.utils.noise import NoiseModel
+
 from .base_controller import Controller
 
 if TYPE_CHECKING:
@@ -333,7 +335,7 @@ class QPController(Controller):
                                 initial_state = x0,
                                 target_state = None,
                                 key = key,
-                                noise_std = 0.0,
+                                noise = NoiseModel(),
                                 num_steps = self.horizon,
                                 external_dynamics_params = external_dynamics_params,
                                 control_sequence = nominal_cntrl)
@@ -366,7 +368,7 @@ class QPController(Controller):
     #                             initial_state = x0,
     #                             target_state = None,
     #                             key = key,
-    #                             noise_std = 0.0,
+    #                             noise = NoiseModel(),
     #                             num_steps = self.horizon,
     #                             external_dynamics_params = external_dynamics_params,
     #                             control_sequence = cntrl_traj)

@@ -7,6 +7,8 @@ import jax
 import jax.numpy as jnp
 import jax.random as jrandom
 
+from raddo.utils.noise import NoiseModel
+
 from .base_controller import Controller
 
 if TYPE_CHECKING:
@@ -30,7 +32,7 @@ class CEMController(Controller):
   horizon: int
   elite_percent: float
   init_std: float
-  rollout_noise_std: jax.Array
+  rollout_noise: NoiseModel
   warm_start: bool
 
   # Useful for working with dynamics
@@ -50,7 +52,7 @@ class CEMController(Controller):
       horizon: int,
       elite_percent: float=0.1,
       init_std: float=0.1,
-      rollout_noise_std: jax.Array = 0.0,
+      rollout_noise: NoiseModel | None = None,
       warm_start: bool = True
   ) -> None:
     object.__setattr__(self, "propagator", propagator)
@@ -63,7 +65,7 @@ class CEMController(Controller):
     object.__setattr__(self, "horizon", horizon)
     object.__setattr__(self, "elite_percent", elite_percent)
     object.__setattr__(self, "init_std", init_std)
-    object.__setattr__(self, "rollout_noise_std", jnp.asarray(rollout_noise_std))
+    object.__setattr__(self, "rollout_noise", rollout_noise if rollout_noise is not None else NoiseModel())
     object.__setattr__(self, "warm_start", warm_start)
     object.__setattr__(self, "nu", self.dynamics.num_controls)
     object.__setattr__(self, "control_limits", control_limits)
@@ -157,7 +159,7 @@ class CEMController(Controller):
                               target_states = x_goal,
                               key = traj_key,
                               batch_size = self.num_samples,
-                              noise_std = self.rollout_noise_std,
+                              noise = self.rollout_noise,
                               num_steps = self.horizon,
                               external_dynamics_params = external_dynamics_params,
                               control_sequence = u_candidates)
@@ -194,7 +196,7 @@ class CEMController(Controller):
                                 initial_state = x0,
                                 target_state = x_goal,
                                 key = final_key,
-                                noise_std = 0.0,
+                                noise = NoiseModel(),
                                 num_steps = self.horizon,
                                 external_dynamics_params = external_dynamics_params,
                                 control_sequence = final_u_nominal)

@@ -7,6 +7,8 @@ import jax
 import jax.numpy as jnp
 import jax.random as jrandom
 
+from raddo.utils.noise import NoiseModel
+
 from .base_controller import Controller
 
 if TYPE_CHECKING:
@@ -29,7 +31,7 @@ class MPPIController(Controller):
   num_iter: int
   horizon: int
   kappa: float
-  rollout_noise_std: jax.Array
+  rollout_noise: NoiseModel
   sample_std: jax.Array
   warm_start: bool
 
@@ -49,7 +51,7 @@ class MPPIController(Controller):
       num_iter: int,
       horizon: int,
       kappa: float,
-      rollout_noise_std: jax.Array = 0.0,
+      rollout_noise: NoiseModel | None = None,
       sample_std: jax.Array = None, # defaults to being scaled my control limits
       warm_start: bool = True
   ) -> None:
@@ -66,7 +68,7 @@ class MPPIController(Controller):
     object.__setattr__(self, "warm_start", warm_start)
     object.__setattr__(self, "control_limits", control_limits)
 
-    object.__setattr__(self, "rollout_noise_std", jnp.asarray(rollout_noise_std))
+    object.__setattr__(self, "rollout_noise", rollout_noise if rollout_noise is not None else NoiseModel())
     if sample_std is None:   # default to 10% of the control range
       sample_std = jnp.abs(control_limits[:, 1] - control_limits[:, 0]) / 10.0
     object.__setattr__(self, "sample_std", jnp.asarray(sample_std))
@@ -141,10 +143,10 @@ class MPPIController(Controller):
         key, noise_key, traj_key = jrandom.split(key, 3)
         
         # Generate noise: (num_samples, T, nu)
-        noise = jrandom.normal(noise_key, shape=(self.num_samples, self.horizon, self.nu)) * self.sample_std
+        perturbations = jrandom.normal(noise_key, shape=(self.num_samples, self.horizon, self.nu)) * self.sample_std
         
         # Create perturbed control sequences
-        u_candidates = u_nom + noise # u_nom broadcasted across num_samples dimension
+        u_candidates = u_nom + perturbations # u_nom broadcasted across num_samples dimension
         
         # Clip controls
         u_candidates = jnp.clip(u_candidates, self.control_limits[:, 0], self.control_limits[:, 1])
@@ -155,7 +157,7 @@ class MPPIController(Controller):
                                 target_states = x_goal,
                                 key = traj_key,
                                 batch_size = self.num_samples,
-                                noise_std = self.rollout_noise_std,
+                                noise = self.rollout_noise,
                                 num_steps = self.horizon,
                                 external_dynamics_params = external_dynamics_params,
                                 control_sequence = u_candidates)
@@ -186,7 +188,7 @@ class MPPIController(Controller):
                                 initial_state = x0,
                                 target_state = x_goal,
                                 key = final_key,
-                                noise_std = 0.0,
+                                noise = NoiseModel(),
                                 num_steps = self.horizon,
                                 external_dynamics_params = external_dynamics_params,
                                 control_sequence = final_u_nominal)

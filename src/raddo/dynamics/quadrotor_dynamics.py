@@ -40,6 +40,7 @@ quadrotor_parameters: dict[str, Any] = {
     ],
     "names_controls": ["thrust", "torque_x", "torque_y", "torque_z"],
     "quat_start": 6, # start idx of quaternion
+    "num_disturbances": 6, # disturbance force [N] (world frame), then torque [Nm] (body frame)
 }
 quadrotor_dynamics_parameters = {
     "mass": 0.1,
@@ -74,9 +75,9 @@ class QuadrotorDynamics(QuatMRP, Dynamics):
         self,
         state: jax.Array,
         control: jax.Array,
-        t: ArrayLike = 0.0,
-        external_param: jax.Array | None = None,
-        disturbance_force: jax.Array | None = jnp.array(4)) -> jax.Array:
+        t: ArrayLike,
+        external_param: jax.Array | None,
+        disturbance_force: jax.Array) -> jax.Array:
         """
         Computes the time derivative of the state of the system.
 
@@ -94,6 +95,9 @@ class QuadrotorDynamics(QuatMRP, Dynamics):
             state_dot: time derivative of the state
                 (_num_states, ) array
         """
+        f_dist = disturbance_force[0:3] # [N] world frame
+        tau_dist = disturbance_force[3:6] # [Nm] body frame
+
         inertia = self.dynamics_params["inertia"].reshape((3, 3))
         inertia_inverse = jnp.linalg.inv(
             inertia
@@ -112,9 +116,9 @@ class QuadrotorDynamics(QuatMRP, Dynamics):
         e3 = jnp.array([0, 0, 1])
         R = get_rotation(q)
         p_dot = v
-        v_dot = -g * e3 + (f / m) * R @ e3 # * R @ e3 converts thrust from local frame +z to global frame +z
+        v_dot = -g * e3 + (f / m) * R @ e3 + f_dist / m # * R @ e3 converts thrust from local frame +z to global frame +z
         q_dot = 0.5 * q_left(q) @ jnp.concatenate((jnp.array([0.0]), w))
-        w_dot = inertia_inverse @ (S(inertia @ w) @ w + tau)
+        w_dot = inertia_inverse @ (S(inertia @ w) @ w + tau + tau_dist)
 
         state_dot = jnp.concatenate((p_dot, v_dot, q_dot, w_dot))
         return state_dot

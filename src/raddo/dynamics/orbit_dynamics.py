@@ -36,6 +36,7 @@ orbit_parameters: dict[str, Any] = {
         "vel_z",
     ],
     "names_controls": ["thrust_x", "thrust_y", "thrust_z"], #[kN]
+    "num_disturbances": 3, # disturbance force [kN] (ECI frame)
 }
 orbit_dynamics_parameters = {
     "mass": 0.1,
@@ -80,9 +81,9 @@ class OrbitDynamics(Dynamics):
         self,
         state: jax.Array,
         control: jax.Array,
-        t: ArrayLike = 0.0,
-        external_param: jax.Array | None = None,
-        disturbance_force: jax.Array | None = jnp.array([0])) -> jax.Array:
+        t: ArrayLike,
+        external_param: jax.Array | None,
+        disturbance_force: jax.Array) -> jax.Array:
         """
         Computes the time derivative of the state of the system.
 
@@ -111,7 +112,7 @@ class OrbitDynamics(Dynamics):
         # Extract states
         r = jnp.array(state[0:3]) # [km] (ECI frame)
         v = jnp.array(state[3:6]) # [km/s] (ECI frame)
-        f = control[0:3] # [kN] thrusts are in global frame (ECI frame)
+        f = control[0:3] + disturbance_force # [kN] thrusts are in global frame (ECI frame)
       
         # Calculate gravitational acceleration
         r_mag = jnp.linalg.norm(r)

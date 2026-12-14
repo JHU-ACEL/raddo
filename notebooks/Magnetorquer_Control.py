@@ -32,6 +32,7 @@ with app.setup:
     from raddo.utils import (
         AdaptMagModel,
         LearnedPosToMagMap,
+        NoiseModel,
         TrajectoryGenerator,
         coord,
         last_layer_update,
@@ -133,7 +134,7 @@ def _(dt, planet):
     # ==================== Orbit Dynamics =================== #
     N_orbit = 5000
     orbit_dynamics = OrbitDynamics(Planet=planet)
-    orbit_system = TrajectoryGenerator(dynamics=orbit_dynamics, dt=dt) # set noise_std=0 for deterministic trajectory
+    orbit_system = TrajectoryGenerator(dynamics=orbit_dynamics, dt=dt) # no noise passed, so the orbit is deterministic
     key_orbit = jrandom.key(1234)
     r_planet = orbit_dynamics.planet.radius
 
@@ -209,8 +210,8 @@ def _(
     # Set general conditions for single runs
     key1, key2, key3, init_cntrl_key = jrandom.split(key, 4) # split to try out a couple different noises before running batch
 
-    # Define standard deviation of random disturbance torque in simulations
-    noise_std_dyn = 1e-6 # [Nm]
+    # Random disturbance torque in simulations
+    noise_dyn = NoiseModel(disturbance_std=1e-6) # [Nm]
 
     batch_i = 86 # Select orbit/magnetic field/target state from one of the randomly sampled ones from batch
 
@@ -235,7 +236,7 @@ def _(
         init_cntrl_key,
         init_state,
         key1,
-        noise_std_dyn,
+        noise_dyn,
         quat_start,
         state_limits,
         target_state,
@@ -367,7 +368,7 @@ def _(
     fb_controller,
     init_state,
     key1,
-    noise_std_dyn,
+    noise_dyn,
     num_steps,
     qp_controller,
     replan_freq_qp,
@@ -377,7 +378,7 @@ def _(
 ):
     # Closed loop QP solver - True params
     mo.stop(not single_traj_run_button.value, mo.md("Click button to run this cell"))
-    traj_true, cntrl_true = system.generate_trajectory(initial_state=init_state, target_state=target_state, key=key1, external_dynamics_params=b, external_dynamics_params_est=None, high_level_controller=qp_controller, low_level_controller=fb_controller, replan_freq=replan_freq_qp, num_steps=num_steps, noise_std=noise_std_dyn)
+    traj_true, cntrl_true = system.generate_trajectory(initial_state=init_state, target_state=target_state, key=key1, external_dynamics_params=b, external_dynamics_params_est=None, high_level_controller=qp_controller, low_level_controller=fb_controller, replan_freq=replan_freq_qp, num_steps=num_steps, noise=noise_dyn)
     system.plot_traj(traj_true, cntrl_true, target_state)
     traj_true_df, _  = system.plot_costs(traj_true,target_state)
     print(jnp.array(traj_true_df["Angle Errors"])[-1])
@@ -392,7 +393,7 @@ def _(
     fixed_full_applicator,
     init_state,
     key,
-    noise_std_dyn,
+    noise_dyn,
     num_steps,
     qp_controller,
     replan_freq_qp,
@@ -402,7 +403,7 @@ def _(
 ):
     # Closed loop QP solver - Learned full-order model
     mo.stop(not single_traj_run_button.value, mo.md("Click button to run this cell"))
-    traj_full, cntrl_full = system.generate_trajectory(initial_state=init_state, target_state=target_state, key=key, external_dynamics_params=b, external_dynamics_params_est=estimated_params, high_level_controller=qp_controller, low_level_controller=fb_controller, replan_freq=replan_freq_qp, num_steps=num_steps, noise_std=noise_std_dyn, learning_applicator=fixed_full_applicator)
+    traj_full, cntrl_full = system.generate_trajectory(initial_state=init_state, target_state=target_state, key=key, external_dynamics_params=b, external_dynamics_params_est=estimated_params, high_level_controller=qp_controller, low_level_controller=fb_controller, replan_freq=replan_freq_qp, num_steps=num_steps, noise=noise_dyn, learning_applicator=fixed_full_applicator)
     return
 
 
@@ -414,7 +415,7 @@ def _(
     fixed_low_applicator,
     init_state,
     key,
-    noise_std_dyn,
+    noise_dyn,
     num_steps,
     qp_controller,
     replan_freq_qp,
@@ -424,7 +425,7 @@ def _(
 ):
     # Closed loop QP solver - Learned dipole model
     mo.stop(not single_traj_run_button.value, mo.md("Click button to run this cell"))
-    traj_low, cntrl_low = system.generate_trajectory(initial_state=init_state, target_state=target_state, key=key, external_dynamics_params=b, external_dynamics_params_est=estimated_params, high_level_controller=qp_controller, low_level_controller=fb_controller, replan_freq=replan_freq_qp, num_steps=num_steps, noise_std=noise_std_dyn, learning_applicator=fixed_low_applicator)
+    traj_low, cntrl_low = system.generate_trajectory(initial_state=init_state, target_state=target_state, key=key, external_dynamics_params=b, external_dynamics_params_est=estimated_params, high_level_controller=qp_controller, low_level_controller=fb_controller, replan_freq=replan_freq_qp, num_steps=num_steps, noise=noise_dyn, learning_applicator=fixed_low_applicator)
     return cntrl_low, traj_low
 
 
@@ -436,7 +437,7 @@ def _(
     fb_controller,
     init_state,
     key,
-    noise_std_dyn,
+    noise_dyn,
     num_steps,
     qp_controller,
     replan_freq_qp,
@@ -446,7 +447,7 @@ def _(
 ):
     # Closed loop QP solver -Learned dipole model w/ adaptation
     mo.stop(not single_traj_run_button.value, mo.md("Click button to run this cell"))
-    traj_adapt, cntrl_adapt = system.generate_trajectory(initial_state=init_state, target_state=target_state, key=key, external_dynamics_params=b, external_dynamics_params_est=estimated_params, high_level_controller=qp_controller, low_level_controller=fb_controller, replan_freq=replan_freq_qp, num_steps=num_steps, noise_std=noise_std_dyn, learning_applicator=adaptation_applicator)
+    traj_adapt, cntrl_adapt = system.generate_trajectory(initial_state=init_state, target_state=target_state, key=key, external_dynamics_params=b, external_dynamics_params_est=estimated_params, high_level_controller=qp_controller, low_level_controller=fb_controller, replan_freq=replan_freq_qp, num_steps=num_steps, noise=noise_dyn, learning_applicator=adaptation_applicator)
     return cntrl_adapt, traj_adapt
 
 
@@ -547,7 +548,7 @@ def _(
     fb_controller,
     init_state,
     key,
-    noise_std_dyn,
+    noise_dyn,
     num_steps_batch,
     qp_controller,
     replan_freq_qp,
@@ -557,7 +558,7 @@ def _(
     # QP Solver Batch - true params
     mo.stop(not batch_run_button.value, mo.md("Click button to run this cell"))
     start_batch_qp = time.time()
-    trajs_true, cntrls_true= system.generate_trajectory_batch(initial_states=init_state, target_states=target_states, key=key, batch_size=batch_size, external_dynamics_params=b_batch, external_dynamics_params_est=None, high_level_controller=qp_controller, low_level_controller=fb_controller, replan_freq=replan_freq_qp, chunk_size=None, num_steps=num_steps_batch, noise_std=noise_std_dyn)
+    trajs_true, cntrls_true= system.generate_trajectory_batch(initial_states=init_state, target_states=target_states, key=key, batch_size=batch_size, external_dynamics_params=b_batch, external_dynamics_params_est=None, high_level_controller=qp_controller, low_level_controller=fb_controller, replan_freq=replan_freq_qp, chunk_size=None, num_steps=num_steps_batch, noise=noise_dyn)
     trajs_true.block_until_ready()
     print(f"Time: {time.time() - start_batch_qp:.2f}s")
     return (trajs_true,)
@@ -573,7 +574,7 @@ def _(
     fixed_full_applicator,
     init_state,
     key,
-    noise_std_dyn,
+    noise_dyn,
     num_steps_batch,
     qp_controller,
     replan_freq_qp,
@@ -582,7 +583,7 @@ def _(
 ):
     # QP Solver Batch - full order learned model
     mo.stop(not batch_run_button.value, mo.md("Click button to run this cell"))
-    trajs_full, cntrls_full = system.generate_trajectory_batch(initial_states=init_state, target_states=target_states, key=key, batch_size=batch_size, external_dynamics_params=b_batch, external_dynamics_params_est=estimated_params_batch, high_level_controller=qp_controller, low_level_controller=fb_controller, replan_freq=replan_freq_qp, chunk_size=None, num_steps=num_steps_batch, noise_std=noise_std_dyn, learning_applicator=fixed_full_applicator)
+    trajs_full, cntrls_full = system.generate_trajectory_batch(initial_states=init_state, target_states=target_states, key=key, batch_size=batch_size, external_dynamics_params=b_batch, external_dynamics_params_est=estimated_params_batch, high_level_controller=qp_controller, low_level_controller=fb_controller, replan_freq=replan_freq_qp, chunk_size=None, num_steps=num_steps_batch, noise=noise_dyn, learning_applicator=fixed_full_applicator)
     return
 
 
@@ -596,7 +597,7 @@ def _(
     fixed_low_applicator,
     init_state,
     key,
-    noise_std_dyn,
+    noise_dyn,
     num_steps_batch,
     qp_controller,
     replan_freq_qp,
@@ -605,7 +606,7 @@ def _(
 ):
     # QP Solver Batch - low-order model
     mo.stop(not batch_run_button.value, mo.md("Click button to run this cell"))
-    trajs_qp_coarse, cntrls_qp_coarse = system.generate_trajectory_batch(initial_states=init_state, target_states=target_states, key=key, batch_size=batch_size, external_dynamics_params=b_batch, external_dynamics_params_est=estimated_params_batch, high_level_controller=qp_controller, low_level_controller=fb_controller, replan_freq=replan_freq_qp, chunk_size=None, num_steps=num_steps_batch, noise_std=noise_std_dyn, learning_applicator=fixed_low_applicator)
+    trajs_qp_coarse, cntrls_qp_coarse = system.generate_trajectory_batch(initial_states=init_state, target_states=target_states, key=key, batch_size=batch_size, external_dynamics_params=b_batch, external_dynamics_params_est=estimated_params_batch, high_level_controller=qp_controller, low_level_controller=fb_controller, replan_freq=replan_freq_qp, chunk_size=None, num_steps=num_steps_batch, noise=noise_dyn, learning_applicator=fixed_low_applicator)
     return (trajs_qp_coarse,)
 
 
@@ -619,7 +620,7 @@ def _(
     fb_controller,
     init_state,
     key,
-    noise_std_dyn,
+    noise_dyn,
     num_steps_batch,
     qp_controller,
     replan_freq_qp,
@@ -628,7 +629,7 @@ def _(
 ):
     # QP Solver Batch - adaptation
     mo.stop(not batch_run_button.value, mo.md("Click button to run this cell"))
-    trajs_qp_adapt, cntrls_qp_adapt = system.generate_trajectory_batch(initial_states=init_state, target_states=target_states, key=key, batch_size=batch_size, external_dynamics_params=b_batch, external_dynamics_params_est=estimated_params_batch, high_level_controller=qp_controller, low_level_controller=fb_controller, replan_freq=replan_freq_qp, num_steps=num_steps_batch, noise_std=noise_std_dyn, learning_applicator=adaptation_applicator)
+    trajs_qp_adapt, cntrls_qp_adapt = system.generate_trajectory_batch(initial_states=init_state, target_states=target_states, key=key, batch_size=batch_size, external_dynamics_params=b_batch, external_dynamics_params_est=estimated_params_batch, high_level_controller=qp_controller, low_level_controller=fb_controller, replan_freq=replan_freq_qp, num_steps=num_steps_batch, noise=noise_dyn, learning_applicator=adaptation_applicator)
     return (trajs_qp_adapt,)
 
 

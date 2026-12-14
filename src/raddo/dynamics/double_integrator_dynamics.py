@@ -29,6 +29,7 @@ double_integrator_parameters: dict[str, Any] = {
         "vel_y",
     ],
     "names_controls": ["force_x", "force_y"],
+    "num_disturbances": 2, # disturbance force [N] (x, y)
 }
 double_integrator_dynamics_parameters = {
     "mass": 0.1,
@@ -62,9 +63,9 @@ class DoubleIntegratorDynamics(Dynamics):
         self,
         state: jax.Array,
         control: jax.Array,
-        t: ArrayLike = 0.0,
-        external_param: jax.Array | None = None,
-        disturbance_force: jax.Array | None = jnp.zeros(2)) -> jax.Array:
+        t: ArrayLike,
+        external_param: jax.Array | None,
+        disturbance_force: jax.Array) -> jax.Array:
         """
         Computes the time derivative of the state of the system.
 

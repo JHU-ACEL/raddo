@@ -33,6 +33,7 @@ spacecraft_parameters: dict[str, Any] = {
     ],
     "names_controls": ["dipole_x", "dipole_y", "dipole_z"], # [A m^2]
     "quat_start": 0,
+    "num_disturbances": 3, # disturbance torque [Nm] (body frame)
 }
 
 # 1U properties
@@ -69,9 +70,9 @@ class MagnetorquerDynamics(QuatMRP, Dynamics):
         self,
         state: jax.Array,
         control: jax.Array,
-        t: ArrayLike = 0.0,
-        external_param: jax.Array | None = None,
-        disturbance_force: jax.Array | None = jnp.array(3)) -> jax.Array:
+        t: ArrayLike,
+        external_param: jax.Array | None,
+        disturbance_force: jax.Array) -> jax.Array:
         """
         Computes the time derivative of the state of the system.
 

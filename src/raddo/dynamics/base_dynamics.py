@@ -23,6 +23,7 @@ default_parameters: dict[str, Any] = {
     "num_controls": 2,
     "names_states": ["state_1", "state_2"],
     "names_controls": ["control_1", "control_2"],
+    "num_disturbances": 0,
 }
 default_dynamics_parameters: dict[str, Any] = {}
 
@@ -79,6 +80,11 @@ class Dynamics(eqx.Module):
     def num_controls(self) -> int:
         """Returns the number of control variables."""
         return self.params["num_controls"]
+
+    @property
+    def num_disturbances(self) -> int:
+        """Returns the size of disturbance_force in state_dot (0 if the dynamics have no disturbance input)."""
+        return self.params.get("num_disturbances", 0)
 
     @property
     def names_states(self) -> list[str]:
@@ -142,9 +148,9 @@ class Dynamics(eqx.Module):
         self,
         state: jax.Array,
         control: jax.Array,
-        t: ArrayLike = 0.0,
-        external_param: jax.Array | None = None,
-        disturbance_force: jax.Array | None = jnp.array([0])
+        t: ArrayLike,
+        external_param: jax.Array | None,
+        disturbance_force: jax.Array
         ) -> jax.Array:
         """
         Computes the time derivative of the state of the system.
@@ -156,8 +162,10 @@ class Dynamics(eqx.Module):
                 (_num_states, ) array
             control: control input applied to the system (see names_controls)
                 (_num_controls, ) array
-            params: parameters of the state_dot function of the dynamics.
-                (str, Any) dictionary
+            t: time
+            external_param: parameters not propagated as part of the state (e.g. magnetic field)
+            disturbance_force: disturbance input, (num_disturbances,) array (zeros for no disturbance).
+                Its meaning (force, torque, ...) is defined by each dynamics class.
 
         Returns:
             state_dot: time derivative of the state
@@ -190,7 +198,8 @@ class Dynamics(eqx.Module):
           dt: ArrayLike,
       ) -> jax.Array:
         """Euler step used for linearization. quaternion_projection is identity unless overridden."""
-        return self.quaternion_projection(x + dt * self.state_dot(x, u, 0.0, ext_param))
+        return self.quaternion_projection(
+          x + dt * self.state_dot(x, u, 0.0, ext_param, jnp.zeros(self.num_disturbances)))
 
 
     def linearize_and_discretize(

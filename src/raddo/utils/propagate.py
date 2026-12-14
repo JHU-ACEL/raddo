@@ -7,6 +7,8 @@ import jax
 import jax.numpy as jnp
 import jax.random as jrandom
 
+from .noise import NoiseModel
+
 if TYPE_CHECKING:
     from collections.abc import Sequence
     from typing import Any
@@ -89,32 +91,43 @@ class TrajectoryGenerator(eqx.Module):
       t: ArrayLike,
       external_dynamics_param: jax.Array,
       key: jax.Array,
-      noise_std: ArrayLike,
+      noise: NoiseModel,
   ) -> jax.Array:
-    def dynamics_wrapper(s: jax.Array,k: jax.Array) -> jax.Array:
-      key, noise_key = jrandom.split(k)
-      u_noise = jrandom.normal(noise_key, shape=control.shape) * noise_std
-      return self.dynamics.state_dot(s, control, t, external_dynamics_param, u_noise)
+    """
+    One RK4 step with noise. Control and disturbance noise are sampled once and held constant over the step;
+    process noise is added afterwards in error coordinates (Euler-Maruyama scaling with sqrt(dt)).
+    """
+    control_key, disturbance_key, process_key = jrandom.split(key, 3)
+    u = control + jrandom.normal(control_key, shape=control.shape) * noise.control_std
+    d = jrandom.normal(disturbance_key, shape=(self.dynamics.num_disturbances,)) * noise.disturbance_std
+
+    def f(s: jax.Array) -> jax.Array:
+      return self.dynamics.state_dot(s, u, t, external_dynamics_param, d)
 
     # Note: quaternion projection is just identity unless defined in Dynamics class
-    k1 = dynamics_wrapper(state,key)
-    k2 = dynamics_wrapper(self.dynamics.quaternion_projection(state + 0.5 * self.dt * k1),key)
-    k3 = dynamics_wrapper(self.dynamics.quaternion_projection(state + 0.5 * self.dt * k2),key)
-    k4 = dynamics_wrapper(self.dynamics.quaternion_projection(state + self.dt * k3),key)
-  
-    dx = (self.dt/6.0) * (k1 + 2*k2 + 2*k3 + k4)
+    k1 = f(state)
+    k2 = f(self.dynamics.quaternion_projection(state + 0.5 * self.dt * k1))
+    k3 = f(self.dynamics.quaternion_projection(state + 0.5 * self.dt * k2))
+    k4 = f(self.dynamics.quaternion_projection(state + self.dt * k3))
+    next_state = self.dynamics.quaternion_projection(state + (self.dt / 6.0) * (k1 + 2*k2 + 2*k3 + k4))
 
-    # key1, key = jrandom.split(key)
-    # noise = jrandom.normal(key, shape=state.shape) * noise_std * jnp.sqrt(self.dt)
+    # Process noise in error coordinates (keeps quaternions unit norm)
+    n_err = self.dynamics.get_error_coords(next_state, next_state).shape[0]
+    w = jrandom.normal(process_key, shape=(n_err,)) * noise.process_std * jnp.sqrt(self.dt)
+    return self.dynamics.get_true_coords(w, next_state)
 
-    return self.dynamics.quaternion_projection(state + dx)
+  def measure_state(self, state: jax.Array, key: jax.Array, noise: NoiseModel) -> jax.Array:
+    """State as seen by the controllers: true state perturbed by measurement noise in error coordinates."""
+    n_err = self.dynamics.get_error_coords(state, state).shape[0]
+    v = jrandom.normal(key, shape=(n_err,)) * noise.measurement_std
+    return self.dynamics.get_true_coords(v, state)
 
   def generate_trajectory(
         self,
         initial_state: jax.Array,
         key: jax.Array,
         target_state: jax.Array | None=None,
-        noise_std: ArrayLike=0.0,
+        noise: NoiseModel | None=None,
         num_steps: int=200,
         external_dynamics_params: jax.Array | None=None,
         external_dynamics_params_est: jax.Array | None=None,
@@ -134,7 +147,7 @@ class TrajectoryGenerator(eqx.Module):
           initial_state: initial state 
           key: noise key for jax.random
           target_state: goal state
-          noise_std: noise standard deviation for noise of disturbance forces in dynamics
+          noise: NoiseModel with control, disturbance, process and measurement noise (None = no noise)
           num_steps: how long to propagate trajectory
           external_dynamics_params: parameters used in dynamics not propagated as part of state (e.g. orbital position, magnetic field values)
           external_dynamics_params_est: Estimates of dynamics paramss given to controller (with dynamics still propagated w/ true params) e.g. noisy magnetic field measurements
@@ -150,6 +163,9 @@ class TrajectoryGenerator(eqx.Module):
           trajectory: Shape (N + 1, nx)
           controls: Shape (N, nu)
     """
+    if noise is None:
+        noise = NoiseModel()
+
     # Trims and/or pads to the proper length based on num_steps and high_level_controller.horizon if given
     ext_dyn_params, ext_dyn_params_est = self._prepare_external_params(
         external_dynamics_params, external_dynamics_params_est,
@@ -159,7 +175,7 @@ class TrajectoryGenerator(eqx.Module):
     # Open-loop control sequence
     if control_sequence is not None:
         return self._generate_trajectory_seq(
-            initial_state, target_state, key, noise_std,
+            initial_state, target_state, key, noise,
             num_steps, ext_dyn_params, control_sequence
         )
 
@@ -167,7 +183,7 @@ class TrajectoryGenerator(eqx.Module):
     if high_level_controller is None and low_level_controller is None:
         control_sequence = jnp.zeros((num_steps, self.dynamics.num_controls))
         return self._generate_trajectory_seq(
-            initial_state, target_state, key, noise_std,
+            initial_state, target_state, key, noise,
             num_steps, ext_dyn_params, control_sequence
         )
 
@@ -198,14 +214,14 @@ class TrajectoryGenerator(eqx.Module):
 
     # High-level or low-level control (with or without low-level tracking) (with or without online adaptation)
     return self._generate_trajectory_core(
-        initial_state, target_state, key, noise_std, num_steps,
+        initial_state, target_state, key, noise, num_steps,
         ext_dyn_params, ext_dyn_params_est,
         high_level_controller, low_level_controller,
         replan_freq, init_nom_traj, init_nom_cntrl, learning_applicator
     )
 
   def generate_trajectory_batch(self, initial_states: jax.Array, key: jax.Array, batch_size: int,
-                               target_states: jax.Array | None=None, noise_std: ArrayLike=0.0, num_steps: int=200,
+                               target_states: jax.Array | None=None, noise: NoiseModel | None=None, num_steps: int=200,
                                external_dynamics_params: jax.Array | None=None,
                                external_dynamics_params_est: jax.Array | None=None,
                                high_level_controller: Controller | None=None, replan_freq: int=10,
@@ -237,7 +253,7 @@ class TrajectoryGenerator(eqx.Module):
     ) -> tuple[jax.Array, jax.Array]:
         init, target, k, extern, extern_est, c_seq, nom_traj, nom_cntrl = args
         return self.generate_trajectory(
-            init, k, target_state=target, noise_std=noise_std,
+            init, k, target_state=target, noise=noise,
             num_steps=num_steps, external_dynamics_params=extern,
             external_dynamics_params_est=extern_est,
             high_level_controller=high_level_controller,
@@ -258,7 +274,7 @@ class TrajectoryGenerator(eqx.Module):
     initial_state: jax.Array, 
     target_state: jax.Array | None,
     key: jax.Array,
-    noise_std: ArrayLike,
+    noise: NoiseModel,
     num_steps: int,
     external_dynamics_params: jax.Array,
     control_sequence: jax.Array
@@ -280,7 +296,7 @@ class TrajectoryGenerator(eqx.Module):
       control_input, extern_dyn_param = scan_input
       t_current = i * self.dt
       key, rk4_key = jrandom.split(key)
-      next_state = self.rk4_step(state, control_input, t_current, extern_dyn_param, rk4_key, noise_std)
+      next_state = self.rk4_step(state, control_input, t_current, extern_dyn_param, rk4_key, noise)
       return (next_state, key, i+1), (state, control_input)
   
     # Run scan
@@ -295,7 +311,7 @@ class TrajectoryGenerator(eqx.Module):
   @eqx.filter_jit
   def _generate_trajectory_core(
       self,
-      initial_state: jax.Array, target_state: jax.Array | None, key: jax.Array, noise_std: ArrayLike, num_steps: int,
+      initial_state: jax.Array, target_state: jax.Array | None, key: jax.Array, noise: NoiseModel, num_steps: int,
       external_dynamics_params: jax.Array,
       external_dynamics_params_est: jax.Array,
       high_level_controller: Controller,   # None -> no replanning
@@ -331,7 +347,10 @@ class TrajectoryGenerator(eqx.Module):
       ) -> tuple[tuple[jax.Array, jax.Array, int | jax.Array, jax.Array, jax.Array, jax.Array, Any], tuple[jax.Array, jax.Array]]:
           state, key, i, cntrl_param_low, nominal_traj, nominal_cntrl, learning_carry = carry
           t_current = i * self.dt
-          key, rk4_key, cntrl_key, learning_key = jrandom.split(key, 4)
+          key, rk4_key, cntrl_key, learning_key, meas_key = jrandom.split(key, 5)
+
+          # State seen by the controllers (the plant propagates the true state)
+          state_meas = self.measure_state(state, meas_key, noise)
   
           # Slice true dynamics params
           dyn_params_slice = jax.lax.dynamic_slice(
@@ -375,19 +394,19 @@ class TrajectoryGenerator(eqx.Module):
                   i % replan_freq == 0,
                   controller_wrapper,
                   no_update,
-                  operand=(state, target_state, cntrl_key, controller_dyn_params, nominal_traj, nominal_cntrl)
+                  operand=(state_meas, target_state, cntrl_key, controller_dyn_params, nominal_traj, nominal_cntrl)
               )
   
           # Apply tracking controller, or just directly return cntrl from high-level control
           if use_low_level:
-              control_input, cntrl_param_low = low_level_controller(state, target_state, cntrl_key, dyn_params_slice, nominal_traj, nominal_cntrl, cntrl_param_low)
+              control_input, cntrl_param_low = low_level_controller(state_meas, target_state, cntrl_key, dyn_params_slice, nominal_traj, nominal_cntrl, cntrl_param_low)
           else:
               control_input = nominal_cntrl[0]
   
           # Propagate one step dynamics
           next_state = self.rk4_step(
               state, control_input, t_current, dyn_params_slice[0],
-              rk4_key, noise_std
+              rk4_key, noise
           )
   
           new_carry = (next_state, key, i + 1, cntrl_param_low, nominal_traj, nominal_cntrl, learning_carry)
@@ -454,14 +473,14 @@ class TrajectoryGenerator(eqx.Module):
                                 target_states: jax.Array | None,
                                 key: jax.Array,
                                 batch_size: int,
-                                noise_std: ArrayLike,
+                                noise: NoiseModel,
                                 num_steps: int,
                                 external_dynamics_params: jax.Array,
                                 control_sequence: jax.Array) -> tuple[jax.Array, jax.Array]:
     """ Batch trajectory generator without conditionals (for computational graph simplicity for jit) for multiple control sequence inputs (for use in MPPI or CEM)"""
     keys = jrandom.split(key, batch_size)
     batch_fn = jax.vmap(self._generate_trajectory_seq, in_axes=(None, None, 0, None, None, None, 0))
-    return batch_fn(initial_states, target_states, keys, noise_std, num_steps, external_dynamics_params, control_sequence)
+    return batch_fn(initial_states, target_states, keys, noise, num_steps, external_dynamics_params, control_sequence)
 
   def plot_traj(
       self,

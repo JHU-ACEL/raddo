@@ -5,6 +5,7 @@ from typing import TYPE_CHECKING
 import jax
 import jax.numpy as jnp
 import moreau
+import equinox as eqx
 from jax.experimental import sparse as jsparse
 from moreau.jax import Solver
 

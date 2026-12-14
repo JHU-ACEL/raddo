@@ -412,7 +412,7 @@ class TrajectoryGenerator(eqx.Module):
   
           # Apply tracking controller, or just directly return cntrl from high-level control
           if use_low_level:
-              control_input, cntrl_param_low = low_level_controller(state_meas, target_state, cntrl_key, dyn_params_slice, nominal_traj, nominal_cntrl, cntrl_param_low)
+              control_input, cntrl_param_low = low_level_controller(state_meas, target_state, cntrl_key, controller_dyn_params, nominal_traj, nominal_cntrl, cntrl_param_low)
           else:
               control_input = nominal_cntrl[0]
   

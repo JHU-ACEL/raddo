@@ -227,8 +227,8 @@ class Dynamics(eqx.Module):
           Bd = J_out @ dfd_du(x, u, ext_param, dt)
           return Ad, Bd
 
-        Ad, Bd = jax.vmap(linearize_and_discretize_single)(nom_traj[:-1], nom_traj[1:], nom_cntrl, ext_param)
-        return Ad, Bd
+      Ad, Bd = jax.vmap(linearize_and_discretize_single)(nom_traj[:-1], nom_traj[1:], nom_cntrl, ext_param)
+      return Ad, Bd
 
 
 

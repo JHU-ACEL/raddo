@@ -51,7 +51,7 @@ class MPPIController(Controller):
       kappa: float,
       rollout_noise_std: jax.Array = 0.0,
       sample_std: jax.Array = None, # defaults to being scaled my control limits
-      warm_start: bool = False
+      warm_start: bool = True
   ) -> None:
     object.__setattr__(self, "propagator", propagator)
     object.__setattr__(self, "dynamics", self.propagator.dynamics)

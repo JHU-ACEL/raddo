@@ -51,7 +51,7 @@ class CEMController(Controller):
       elite_percent: float=0.1,
       init_std: float=0.1,
       rollout_noise_std: jax.Array = 0.0,
-      warm_start: bool = False
+      warm_start: bool = True
   ) -> None:
     object.__setattr__(self, "propagator", propagator)
     object.__setattr__(self, "dynamics", self.propagator.dynamics)
@@ -110,8 +110,8 @@ class CEMController(Controller):
       x_goal: jax.Array,
       key: jax.Array,
       external_dynamics_params: jax.Array,
-      nominal_traj: jax.Array,
-      nominal_cntrl: jax.Array,
+      nominal_traj: jax.Array | None=None,
+      nominal_cntrl: jax.Array | None=None,
   ) -> tuple[jax.Array, jax.Array]:
     """
     Cross-Entropy (CEM) algorithm.

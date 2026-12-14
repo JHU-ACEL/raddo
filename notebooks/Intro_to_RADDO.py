@@ -7,7 +7,7 @@
 
 import marimo
 
-__generated_with = "0.24.2"
+__generated_with = "0.26.1"
 app = marimo.App(width="medium", app_title="Intro to RADDO")
 
 with app.setup(hide_code=True):
@@ -61,7 +61,7 @@ def _():
      - The whole pipeline is differentiable similar to [TurboMPC](https://arxiv.org/pdf/2606.24039) and [DiffMPC](https://github.com/ToyotaResearchInstitute/diffmpc).
      -  This allows you to use gradient descent to learn better cost weights, dynamics parameters, etc
         - This is not something we have experimented with yet.
-     - The structure of the Dynamics class is heavily based on [DiffMPC](https://github.com/ToyotaResearchInstitute/diffmpc).
+     - The structure of the Dynamics class is based on [DiffMPC](https://github.com/ToyotaResearchInstitute/diffmpc).
 
     ### This notebook
     This notebook walks you through the basic functionality of the library, demonstrating how you could apply it to your own problem. If you want a more comprehensive example associated with the paper ["Learning-Based Adaptive MPC for Magnetorquer-Only Satellite Attitude Control in an Unknown Magnetic Field"](https://arxiv.org/abs/2610.20280), see the `Magnetorquer-Control.py` notebook [![Open in molab](https://molab.marimo.io/molab-shield.svg)](https://molab.marimo.io/github/github.com/JHU-ACEL/raddo/blob/main/notebooks/Magnetorquer_Control.py).
@@ -72,7 +72,6 @@ def _():
 
     ------------------------------------------------------------------------------------
     """)
-    return
 
 
 @app.cell(hide_code=True)
@@ -80,13 +79,11 @@ def _():
     mo.md(r"""
     Check what devices are available. In molab, make sure to enable GPU.
     """)
-    return
 
 
 @app.cell
 def _():
     jax.devices()
-    return
 
 
 @app.cell(hide_code=True)
@@ -94,7 +91,6 @@ def _():
     mo.md(r"""
     ### Example with included dynamics and controllers
     """)
-    return
 
 
 @app.cell(hide_code=True)
@@ -102,7 +98,6 @@ def _():
     mo.md(r"""
     Define the system
     """)
-    return
 
 
 @app.cell
@@ -120,7 +115,6 @@ def _():
     mo.md(r"""
     Propagate initial conditions
     """)
-    return
 
 
 @app.cell
@@ -139,7 +133,6 @@ def _():
     mo.md(r"""
     Propagate fixed control sequence
     """)
-    return
 
 
 @app.cell
@@ -147,7 +140,6 @@ def _(N, key, system, x0):
     control_sequence = 0.5*jrandom.normal(key, shape=(N, 2)) # Controls are Fx, Fu
     _traj, _cntrl = system.generate_trajectory(initial_state=x0, key=key, num_steps=N, control_sequence=control_sequence)
     system.plot_traj(_traj, _cntrl)
-    return
 
 
 @app.cell(hide_code=True)
@@ -155,14 +147,12 @@ def _():
     mo.md(r"""
     Generate batch of trajectories with noise. This function works with different initial states, different control sequences, etc (as long as the batch dimension of all of them matches)
     """)
-    return
 
 
 @app.cell
 def _(key, system, x0):
     _trajs, _cntrls = system.generate_trajectory_batch(initial_states=x0, key=key,noise_std=1, batch_size=100)
     system.plot_traj(_trajs)
-    return
 
 
 @app.cell(hide_code=True)
@@ -170,7 +160,6 @@ def _():
     mo.md(r"""
     Now let's control a trajectory
     """)
-    return
 
 
 @app.cell
@@ -201,7 +190,6 @@ def _(N, dynamics, key, system):
     # Generate trajectories
     _trajs, _cntrls = system.generate_trajectory_batch(initial_states=x0_batch, key=traj_key, target_states=x_goal, noise_std=1e-2, high_level_controller=qp_controller, num_steps=N, batch_size=batch_size)
     system.plot_traj(_trajs)
-    return
 
 
 if __name__ == "__main__":

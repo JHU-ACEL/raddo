@@ -10,6 +10,7 @@ import jax.random as jrandom
 from raddo.utils.noise import NoiseModel
 
 from .base_controller import Controller
+from .obstacles import Obstacle, check_obstacles, trajectory_violation
 
 if TYPE_CHECKING:
     from raddo.dynamics.base_dynamics import Dynamics
@@ -34,6 +35,8 @@ class MPPIController(Controller):
   rollout_noise: NoiseModel
   sample_std: jax.Array
   warm_start: bool
+  obstacles: tuple[Obstacle, ...] | None
+  obstacle_weight: float
 
   # Useful for working with dynamics
   quat_start: int
@@ -53,7 +56,9 @@ class MPPIController(Controller):
       kappa: float,
       rollout_noise: NoiseModel | None = None,
       sample_std: jax.Array = None, # defaults to being scaled my control limits
-      warm_start: bool = True
+      warm_start: bool = True,
+      obstacles: Obstacle | tuple[Obstacle, ...] | None = None,
+      obstacle_weight: float = 1e3,
   ) -> None:
     object.__setattr__(self, "propagator", propagator)
     object.__setattr__(self, "dynamics", self.propagator.dynamics)
@@ -67,6 +72,8 @@ class MPPIController(Controller):
     object.__setattr__(self, "nu", self.dynamics.num_controls)
     object.__setattr__(self, "warm_start", warm_start)
     object.__setattr__(self, "control_limits", control_limits)
+    object.__setattr__(self, "obstacles", check_obstacles(obstacles))
+    object.__setattr__(self, "obstacle_weight", obstacle_weight)
 
     object.__setattr__(self, "rollout_noise", rollout_noise if rollout_noise is not None else NoiseModel())
     if sample_std is None:   # default to 10% of the control range
@@ -90,7 +97,8 @@ class MPPIController(Controller):
       controls: jax.Array,
       target_state: jax.Array,
   ) -> jax.Array:
-    """Computes the total quadratic cost for a trajectory and control sequence, including terminal cost.
+    """Computes the total quadratic cost for a trajectory and control sequence, including terminal cost,
+        plus obstacle_weight * (sum of obstacle penetration depths) * dt if obstacles are given.
         Inputs:
         states: Sequence of states, shape (T+1, nx)
         controls: Sequence of controls, shape (T, nu)
@@ -107,8 +115,13 @@ class MPPIController(Controller):
       return (0.5 * error.T @ self.Q @ error + 0.5 * u_k.T @ self.R @ u_k)*self.propagator.dt
         
     J_stage = jax.vmap(stage_step_cost)(states[:-1], controls)
-    
-    return J_terminal + jnp.sum(J_stage)
+    J = J_terminal + jnp.sum(J_stage)
+
+    if self.obstacles is not None:
+      g = trajectory_violation(self.obstacles, states, self.propagator.dt)
+      J = J + self.obstacle_weight * jnp.sum(jnp.maximum(g, 0.0)) * self.propagator.dt
+
+    return J
     
   @eqx.filter_jit
   def __call__(
@@ -136,7 +149,7 @@ class MPPIController(Controller):
     def scan_step(
         carry: tuple[jax.Array, jax.Array],
         _: None,
-    ) -> tuple[tuple[jax.Array, jax.Array], tuple[jax.Array, jax.Array]]:
+    ) -> tuple[tuple[jax.Array, jax.Array], None]:
         u_nom, key = carry
         
         # Split key for noise generation
@@ -177,7 +190,7 @@ class MPPIController(Controller):
         u_update = jnp.sum(weights[:, None, None] * u_candidates, axis=0)
         
         u_new = jnp.clip(u_update, self.control_limits[:, 0], self.control_limits[:, 1])
-        
+
         return (u_new, key), None
 
     # Run optimization
@@ -192,6 +205,5 @@ class MPPIController(Controller):
                                 num_steps = self.horizon,
                                 external_dynamics_params = external_dynamics_params,
                                 control_sequence = final_u_nominal)
-    
 
     return best_states, best_controls

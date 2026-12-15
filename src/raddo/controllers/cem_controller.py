@@ -10,6 +10,7 @@ import jax.random as jrandom
 from raddo.utils.noise import NoiseModel
 
 from .base_controller import Controller
+from .obstacles import Obstacle, check_obstacles, trajectory_violation
 
 if TYPE_CHECKING:
     from raddo.dynamics.base_dynamics import Dynamics
@@ -34,6 +35,8 @@ class CEMController(Controller):
   init_std: float
   rollout_noise: NoiseModel
   warm_start: bool
+  obstacles: tuple[Obstacle, ...] | None
+  obstacle_weight: float
 
   # Useful for working with dynamics
   quat_start: int
@@ -53,7 +56,9 @@ class CEMController(Controller):
       elite_percent: float=0.1,
       init_std: float=0.1,
       rollout_noise: NoiseModel | None = None,
-      warm_start: bool = True
+      warm_start: bool = True,
+      obstacles: Obstacle | tuple[Obstacle, ...] | None = None,
+      obstacle_weight: float = 1e3,
   ) -> None:
     object.__setattr__(self, "propagator", propagator)
     object.__setattr__(self, "dynamics", self.propagator.dynamics)
@@ -69,6 +74,8 @@ class CEMController(Controller):
     object.__setattr__(self, "warm_start", warm_start)
     object.__setattr__(self, "nu", self.dynamics.num_controls)
     object.__setattr__(self, "control_limits", control_limits)
+    object.__setattr__(self, "obstacles", check_obstacles(obstacles))
+    object.__setattr__(self, "obstacle_weight", obstacle_weight)
 
     nx = self.dynamics.num_states
     quat_start = self.dynamics.params.get("quat_start")
@@ -86,7 +93,8 @@ class CEMController(Controller):
       controls: jax.Array,
       target_state: jax.Array,
   ) -> jax.Array:
-    """Computes the total quadratic cost for a trajectory and control sequence, including terminal cost.
+    """Computes the total quadratic cost for a trajectory and control sequence, including terminal cost,
+        plus obstacle_weight * (sum of obstacle penetration depths) * dt if obstacles are given.
         Inputs:
         states: Sequence of states, shape (T+1, nx)
         controls: Sequence of controls, shape (T, nu)
@@ -102,8 +110,13 @@ class CEMController(Controller):
       return (0.5 * error.T @ self.Q @ error + 0.5 * u_k.T @ self.R @ u_k)*self.propagator.dt
         
     J_stage = jax.vmap(stage_step_cost)(states[:-1], controls)
-    
-    return J_terminal + jnp.sum(J_stage)
+    J = J_terminal + jnp.sum(J_stage)
+
+    if self.obstacles is not None:
+      g = trajectory_violation(self.obstacles, states, self.propagator.dt)
+      J = J + self.obstacle_weight * jnp.sum(jnp.maximum(g, 0.0)) * self.propagator.dt
+
+    return J
 
   @eqx.filter_jit
   def __call__(
@@ -136,7 +149,7 @@ class CEMController(Controller):
     def scan_step(
         carry: tuple[jax.Array, jax.Array, jax.Array],
         _: None,
-    ) -> tuple[tuple[jax.Array, jax.Array, jax.Array], jax.Array]:
+    ) -> tuple[tuple[jax.Array, jax.Array, jax.Array], None]:
       curr_mu, curr_sigma, key = carry
       
       key, sample_key, traj_key = jrandom.split(key, 3)
@@ -200,5 +213,5 @@ class CEMController(Controller):
                                 num_steps = self.horizon,
                                 external_dynamics_params = external_dynamics_params,
                                 control_sequence = final_u_nominal)
-    
+
     return best_states, best_controls

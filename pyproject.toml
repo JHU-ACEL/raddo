@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "raddo"
-version = "0.1.6"
+version = "0.1.7"
 dependencies = [
    "numpy>=2.5.3",
    "jax>=0.11.2",
@@ -19,7 +19,7 @@ authors = [
 maintainers = [
   {name = "Patrick Schwartz", email = "pschwa24@jh.edu"}
 ]
-description = "RApidly Adapting Data-Driven Opimization (RADDO). JAX-based trajectory generator with Moreau-based QP solver with an emphasis on adaptation and attitude dynamics"
+description = "RApid Data-Driven Opimization (RADDO). JAX-based trajectory generator with Moreau-based QP solver with an emphasis on adaptation and attitude dynamics"
 readme = "README.md"
 classifiers = [
   "Programming Language :: Python"

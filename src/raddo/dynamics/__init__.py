@@ -7,3 +7,5 @@ from .spacecraft_dynamics import SpacecraftDynamicsTorque
 from .magnetorquer_dynamics import MagnetorquerDynamics
 from .double_integrator_dynamics import DoubleIntegratorDynamics
 from .quadrotor_dynamics import QuadrotorDynamics
+from .freeflyer_dynamics_thrust import FreeflyerThrustDynamics
+from .freeflyer_dynamics_wrench import FreeflyerWrenchDynamics
